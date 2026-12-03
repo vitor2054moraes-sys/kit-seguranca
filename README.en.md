@@ -24,7 +24,7 @@ generator. No required dependencies.**
 ## The pieces
 | Module | What it does | Beyond the basics |
 |---|---|---|
-| `cofre` (vault) | Encrypts secrets with **DPAPI** (Windows) or **AES-256-GCM** (Linux/cloud) | Each value says who encrypted it, so switching vaults never strands old data. The master key comes from a secrets manager. Fails closed: no vault, no write. |
+| `cofre` (vault) | Encrypts secrets with **DPAPI** (Windows) or **AES-256-GCM** (Linux/cloud) | Each value says who encrypted it, so switching vaults never strands old data. **Per-value context** (`clientes/<id>/nome`): copied to another row, it won't decrypt. The master key comes from a secrets manager. Fails closed: no vault, no write. |
 | `senhas` (passwords) | **scrypt** hashing (OWASP parameters) and a NIST SP 800-63B password policy | Parameters live inside the hash, so it can be hardened later. `hash_falso` keeps logins from revealing which accounts exist. Rejects the 5,000 most leaked passwords. |
 | `totp` | Two-factor codes (RFC 6238), compatible with authenticator apps | **Single use** (the same code never works twice); ASCII digits only; 120-bit recovery codes stored as HMACs. |
 | `auditoria` (audit log) | Append-only log, **chained with HMAC** | An **anchor** outside the database catches even deletion of the chain's tail. Numbering happens inside the lock (no race). Rejects anything that looks like a CPF, CNPJ or e-mail. |
@@ -57,9 +57,9 @@ calls for:
 
 | In the database | Protection | Module |
 |---|---|---|
-| name, e-mail, CPF (Brazilian taxpayer ID), 2FA secret | encrypted (DPAPI or AES-256-GCM) | `cofre` |
+| name, e-mail, CPF (Brazilian taxpayer ID), 2FA secret | encrypted and **bound to their row and column** (DPAPI or AES-256-GCM) | `cofre` |
 | e-mail and CPF for **lookups** | blind index: an HMAC whose key lives outside the database | `indice` |
-| password | scrypt hash: can be checked, never reversed | `senhas` |
+| password | scrypt hash (can be checked, never reversed), itself encrypted and bound | `senhas` + `cofre` |
 | CPF in listings | `•••.•••.•••-25` | `indice` |
 | who did what | chained audit trail, ids only | `auditoria` |
 
@@ -75,7 +75,9 @@ cpf.indice("529.982.247-25") == cpf.indice("52998224725")    # True: WHERE cpf_i
 | tries to reverse the index by testing all ~10^9 CPFs | they can't: without the HMAC key there is nothing to compute |
 | also takes the key file | the keys are encrypted by the vault (the Windows account, or the master key from the secrets manager) |
 | edits or deletes the audit trail | `verificar()` points to where; the anchor even catches a deleted tail |
-| swaps the encrypted e-mails of two customers | the lookup refuses: the decrypted value doesn't match the row's index |
+| can write to the database and copies one customer's encrypted name to another | it won't decrypt: each value is encrypted under the context `clientes/<id>/<column>` |
+| writes the hash of a password they know into another customer's row | they can't log in: the hash is encrypted and bound to its row too |
+| swaps the index of two customers | the lookup refuses: the decrypted e-mail doesn't match the row's index |
 
 **The proof:** the example [exemplos/banco_protegido.py](exemplos/banco_protegido.py) builds a SQLite customer table,
 and a test reads the **raw file** (WAL included) looking for the name, e-mail, CPF, password and 2FA secret, as text, hex
@@ -93,8 +95,8 @@ base64-encodes both fail.
 
 **The limits:**
 - lookups are equality only;
-- ciphertexts aren't bound to their row: someone who can **write** to the database could swap two customers' encrypted
-  names (only the e-mail has the cross-check).
+- someone who can **write** to the database can still delete a row or roll a whole row back to an old backup: the
+  context binds a value to its row and column, not to its version.
 
 ## Design decisions
 [docs/decisoes.md](docs/decisoes.md) (Portuguese) explains each choice, the alternative left out and the honest limit.
@@ -114,7 +116,7 @@ SHA-256 or a fully encrypted database, and why an in-house QR code (with the tra
 - DPAPI protects against another account or another computer, not against a program running as the same user.
 - Whoever holds the audit key can rebuild the chain. The protection is against tampering without it.
 - The QR code is an in-house implementation; in production, a maintained library is the default.
-- Version 0.2.0 and not on PyPI: the API may still change.
+- Version 0.3.0 and not on PyPI: the API may still change.
 
 ## About
 A personal project, extracted and generalized with AI assistance (Claude Code) as a pair programmer. The decisions and

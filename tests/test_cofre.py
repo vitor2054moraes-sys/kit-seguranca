@@ -92,3 +92,58 @@ def test_sem_chave_mestra_recusa(monkeypatch):
     with pytest.raises(cofre.CofreIndisponivel):
         cofre.chave_mestra_do_ambiente()
     assert len(base64.b64decode(cofre.nova_chave_mestra())) == 32
+
+
+# ------------------------------------------------------------------ contexto: amarra o valor à linha e à coluna
+@pytest.fixture
+def cofre_do_sistema(monkeypatch):
+    if sys.platform != "win32":
+        pytest.importorskip("cryptography")
+        monkeypatch.setenv("KIT_CHAVE_MESTRA", cofre.nova_chave_mestra())
+    return cofre.padrao_do_sistema(dado_associado=b"teste-contexto/v1")
+
+
+def test_contexto_amarra_o_valor_ao_lugar_dele(cofre_do_sistema):
+    r = cofre_do_sistema
+    nome_1 = r.proteger_texto("Maria", contexto="clientes/1/nome")
+    assert r.abrir_texto(nome_1, contexto="clientes/1/nome") == "Maria"
+    assert r.abrir_texto(nome_1, contexto=b"clientes/1/nome") == "Maria"           # str ou bytes, tanto faz
+    for errado in ("clientes/2/nome", "clientes/1/email", ""):                     # outra linha, outra coluna, nenhum
+        with pytest.raises(cofre.DadoRecusado):
+            r.abrir_texto(nome_1, contexto=errado)
+    sem = r.proteger_texto("Maria")                                                # sem contexto: igual à 0.2.0
+    assert r.abrir_texto(sem) == "Maria"
+    with pytest.raises(cofre.DadoRecusado):
+        r.abrir_texto(sem, contexto="clientes/1/nome")
+    b = r.proteger(b"%PDF", contexto="docs/7")
+    assert r.abrir(b, contexto="docs/7") == b"%PDF"
+    with pytest.raises(cofre.DadoRecusado):
+        r.abrir(b, contexto="docs/8")
+
+
+def test_contexto_nao_se_confunde_com_o_dado_associado_do_app():
+    """O separador (byte nulo) não pode aparecer no dado associado do app: assim, app "a" + contexto "b" nunca vira os
+    mesmos bytes que outro app."""
+    if sys.platform == "win32":
+        with pytest.raises(ValueError, match="nulo"):
+            cofre.CofreDpapi(entropia=b"app\x00b")
+    if TEM_CRYPTOGRAPHY:
+        with pytest.raises(ValueError, match="nulo"):
+            cofre.CofreAesGcm(secrets.token_bytes(32), dado_associado=b"app\x00b")
+
+
+def test_cofre_que_nao_aceita_contexto_recusa_em_vez_de_ignorar():
+    r = cofre.Roteador([CofreDeTeste("a")], padrao="a")             # o CofreDeTeste não tem o parâmetro contexto
+    assert r.abrir_texto(r.proteger_texto("x")) == "x"              # sem contexto, segue funcionando
+    with pytest.raises(cofre.CofreIndisponivel, match="contexto"):
+        r.proteger_texto("x", contexto="clientes/1/nome")
+    with pytest.raises(cofre.CofreIndisponivel, match="contexto"):
+        r.abrir_texto(r.proteger_texto("x"), contexto="clientes/1/nome")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI só no Windows")
+def test_dpapi_recusado_continua_oserror_e_e_dado_recusado():
+    d = cofre.CofreDpapi(entropia=b"app-de-teste")
+    with pytest.raises(OSError) as e:
+        d.abrir(d.proteger(b"segredo", contexto=b"linha/1"), contexto=b"linha/2")
+    assert isinstance(e.value, cofre.DadoRecusado)

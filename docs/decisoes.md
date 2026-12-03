@@ -26,6 +26,12 @@ Cada peça tem:
 - **Prefixo (`dpapi:…`, `aesgcm:…`):** trocar o cofre padrão não impede abrir o que já existe, e a migração pode ser
   aos poucos.
 - **Falha fechada:** sem cofre disponível, `CofreIndisponivel`. Nada é gravado em claro "por enquanto".
+- **Contexto por chamada** (`proteger_texto(valor, contexto="clientes/<id>/nome")`):
+  - no AES-GCM, entra no dado associado; no DPAPI, na entropia. Não é gravado: quem abre informa de novo;
+  - o valor só abre no lugar em que foi cifrado, então copiar o cifrado para outra linha não adianta;
+  - o separador é o byte nulo, e o dado associado do app não pode tê-lo: duas combinações nunca dão os mesmos bytes;
+  - sem contexto, os bytes são os de antes, e o que já foi cifrado continua abrindo;
+  - um cofre que não aceita contexto RECUSA a chamada com contexto. Ignorar seria falhar aberto.
 - **Limite:** um programa malicioso rodando como o mesmo usuário do Windows pede a decifragem ao DPAPI. É a mesma
   fronteira do navegador.
 
@@ -75,8 +81,14 @@ Cada peça tem:
   - o contexto (`"email"`, `"cpf"`) separa os campos: o mesmo valor em dois campos não se cruza;
   - o formato é contrato (mudar invalida os índices gravados), e um teste o segura.
 - **Repetido barrado sem saber o valor:** `UNIQUE` no índice.
-- **Conferência cruzada:** o e-mail aberto é conferido contra o índice da própria linha. Pega quem trocou o cifrado de
-  dois clientes.
+- **Cada valor cifrado é amarrado à linha e à coluna** (o contexto do cofre). O id é um UUID escolhido antes de gravar,
+  porque ele entra no contexto.
+- **O hash da senha também vai cifrado:**
+  - calcular um scrypt não pede chave;
+  - sem cifra, quem escreve no banco grava na linha da vítima o hash de uma senha que ele conhece e entra como ela;
+  - cifrado e amarrado, nem o hash que ele calculou nem o de outra linha abrem.
+- **Conferência cruzada:** o índice não é cifrado (é ele que se busca). O e-mail aberto é conferido contra o índice da
+  própria linha, e isso pega o índice trocado entre dois clientes.
 - **Alternativas que ficaram de fora:**
   - *cifra determinística (AES-SIV)* serviria para buscar, mas a mesma chave busca e abre, e ela exige dependência;
   - *o banco inteiro cifrado (SQLCipher, TDE)* protege o arquivo, mas não o dump lógico, nem quem lê pelo SQL, e exige
@@ -90,8 +102,8 @@ Cada peça tem:
   - só igualdade;
   - o índice revela valores repetidos;
   - os 2 últimos dígitos do CPF ficam visíveis;
-  - o cifrado não é amarrado à linha (o dado associado é fixo por app), então quem pode escrever no banco troca nomes
-    cifrados entre linhas. Amarrar ao id e à coluna é o próximo passo natural.
+  - o contexto amarra à linha e à coluna, não à versão: quem escreve no banco ainda volta uma linha inteira a um
+    backup antigo, ou a apaga.
 
 ## QR code: por que não usar uma biblioteca?
 - **Em produção, a biblioteca mantida é o padrão,** e o trade-off é assumido.

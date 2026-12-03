@@ -82,10 +82,10 @@ def test_cofre_que_so_codifica_e_pego(pasta):
     class SoCodifica:
         nome = "falso"
 
-        def proteger(self, dados):
+        def proteger(self, dados, contexto=b""):
             return dados
 
-        def abrir(self, dados):
+        def abrir(self, dados, contexto=b""):
             return dados
 
     falso = cofre.Roteador([SoCodifica()], padrao="falso")
@@ -147,19 +147,63 @@ def test_sem_a_chave_do_indice_o_banco_nao_acha_ninguem(pasta, meu_cofre):
     assert intruso.buscar_por_cpf(MARIA[2]) is None and intruso.buscar_por_email(MARIA[1]) is None
 
 
-def test_cifrado_trocado_de_linha_e_detectado(pasta, meu_cofre):
-    """Quem ESCREVE no banco pode trocar o e-mail cifrado de dois clientes. A conferência cruzada com o índice pega."""
-    clientes = _clientes(pasta, meu_cofre)
-    clientes.cadastrar(*MARIA)
-    clientes.cadastrar(*JOAO)
+# ------------------------------------------------------------------ quem pode ESCREVER no banco (mas não tem as chaves)
+def _trocar_entre_linhas(pasta, coluna, id_a, id_b):
     c = sqlite3.connect(pasta / "clientes.db")
-    a, b = (x[0] for x in c.execute("SELECT email_cifrado FROM clientes ORDER BY id"))
-    c.execute("UPDATE clientes SET email_cifrado = ? WHERE id = 1", (b,))
-    c.execute("UPDATE clientes SET email_cifrado = ? WHERE id = 2", (a,))
+    a, b = (c.execute(f"SELECT {coluna} FROM clientes WHERE id = ?", (i,)).fetchone()[0] for i in (id_a, id_b))
+    c.execute(f"UPDATE clientes SET {coluna} = 'troca:' || id WHERE id IN (?, ?)", (id_a, id_b))  # p/ o UNIQUE
+    c.execute(f"UPDATE clientes SET {coluna} = ? WHERE id = ?", (b, id_a))
+    c.execute(f"UPDATE clientes SET {coluna} = ? WHERE id = ?", (a, id_b))
     c.commit()
     c.close()
-    with pytest.raises(ValueError, match="não confere"):
+
+
+@pytest.mark.parametrize("coluna", ["nome_cifrado", "email_cifrado"])
+def test_cifrado_copiado_para_outra_linha_nao_abre(pasta, meu_cofre, coluna):
+    """Cada valor é cifrado com o contexto "clientes/<id>/<coluna>": na linha de outro cliente, não abre."""
+    clientes = _clientes(pasta, meu_cofre)
+    id_maria, _ = clientes.cadastrar(*MARIA)
+    id_joao, _ = clientes.cadastrar(*JOAO)
+    _trocar_entre_linhas(pasta, coluna, id_maria, id_joao)
+    with pytest.raises(cofre.DadoRecusado):
         clientes.buscar_por_email(MARIA[1])
+
+
+def test_indice_trocado_de_linha_e_pego_pela_conferencia_cruzada(pasta, meu_cofre):
+    """O índice não é cifrado (é ele que se busca). Trocado entre duas linhas, a busca acharia o cliente errado; o
+    e-mail aberto não confere com o índice e a busca recusa."""
+    clientes = _clientes(pasta, meu_cofre)
+    id_maria, _ = clientes.cadastrar(*MARIA)
+    id_joao, _ = clientes.cadastrar(*JOAO)
+    _trocar_entre_linhas(pasta, "email_indice", id_maria, id_joao)
+    with pytest.raises(cofre.DadoRecusado, match="não confere"):
+        clientes.buscar_por_email(MARIA[1])
+
+
+def test_quem_escreve_no_banco_nao_planta_a_propria_senha(pasta, meu_cofre):
+    """Calcular um scrypt não pede chave. Se o hash fosse gravado sem cifra, bastaria escrever na linha da vítima o
+    hash de uma senha conhecida. Cifrado e amarrado à linha, nem o hash calculado nem o de outra linha abrem."""
+    clientes = _clientes(pasta, meu_cofre)
+    id_maria, _ = clientes.cadastrar(*MARIA)
+    id_joao, _ = clientes.cadastrar(*JOAO)
+    s = senhas.Senhas(senhas.Parametros(n=2 ** 14))
+    c = sqlite3.connect(pasta / "clientes.db")
+    c.execute("UPDATE clientes SET senha_hash_cifrado = ? WHERE id = ?", (s.gerar_hash("senha do invasor 123"), id_maria))
+    c.commit()
+    c.close()
+    with pytest.raises(ValueError):                              # nem formato de cofre tem
+        clientes.entrar(MARIA[1], "senha do invasor 123")
+    for falsificado in (meu_cofre.proteger_texto(s.gerar_hash("senha do invasor 123")),      # cifrado sem o contexto
+                        f"{meu_cofre.padrao}:" + base64.b64encode(s.gerar_hash("senha do invasor 123").encode()).decode()):
+        c = sqlite3.connect(pasta / "clientes.db")
+        c.execute("UPDATE clientes SET senha_hash_cifrado = ? WHERE id = ?", (falsificado, id_maria))
+        c.commit()
+        c.close()
+        with pytest.raises(ValueError):
+            clientes.entrar(MARIA[1], "senha do invasor 123")
+    _trocar_entre_linhas(pasta, "senha_hash_cifrado", id_maria, id_joao)        # o hash do João na linha da Maria
+    with pytest.raises(cofre.DadoRecusado):
+        clientes.entrar(MARIA[1], JOAO[3])
 
 
 def test_as_chaves_ficam_cifradas_e_sao_reaproveitadas(pasta, meu_cofre):

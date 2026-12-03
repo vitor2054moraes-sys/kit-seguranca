@@ -6,11 +6,17 @@ Cada coluna recebe a proteção que o uso dela pede:
 
 | Coluna | O que guarda | Para quê |
 |---|---|---|
-| nome_cifrado, email_cifrado, cpf_cifrado | o valor cifrado pelo `cofre` | mostrar quando precisa |
+| id | um UUID aleatório, escolhido ANTES de gravar | não ser sequencial; entra no contexto de cada cifra |
+| nome_cifrado, email_cifrado, cpf_cifrado | o valor cifrado pelo `cofre`, amarrado à linha e à coluna | mostrar quando precisa |
 | email_indice, cpf_indice | o índice cego (HMAC, ver `indice`) | buscar e barrar repetido sem o valor em claro |
 | cpf_mascarado | "•••.•••.•••-25" | listar sem abrir o cofre |
-| senha_hash | o hash scrypt (`senhas`) | só conferir: nunca volta a ser senha |
-| totp_cifrado | o segredo do 2º fator, cifrado | o servidor precisa dele para conferir o código |
+| senha_hash_cifrado | o hash scrypt (`senhas`), cifrado e amarrado também | só conferir: nunca volta a ser senha |
+| totp_cifrado | o segredo do 2º fator, cifrado e amarrado | o servidor precisa dele para conferir o código |
+
+Amarrar = cifrar com o contexto `"clientes/<id>/<coluna>"` (ver `cofre`). Contra quem pode ESCREVER no banco:
+- o nome cifrado de um cliente, copiado para a linha de outro, não abre;
+- o hash da senha vai cifrado porque calcular um scrypt não pede chave nenhuma. Sem cifra, quem escreve no banco
+  gravaria na linha de outro cliente o hash de uma senha que ele conhece, e entraria como esse cliente.
 
 As chaves do índice e da auditoria ficam FORA do banco, num arquivo que o próprio cofre cifra. Na vida real, ficam no
 gerenciador de segredos. Quem leva só o banco não tem com o que testar CPFs contra o índice.
@@ -27,6 +33,7 @@ import secrets
 import sqlite3
 import sys
 import tempfile
+import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -38,14 +45,14 @@ from kit_seguranca import auditoria, cofre, indice, senhas, totp  # noqa: E402
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS clientes (
-    id            INTEGER PRIMARY KEY,
+    id            TEXT PRIMARY KEY,
     nome_cifrado  TEXT NOT NULL,
     email_cifrado TEXT NOT NULL,
     email_indice  TEXT NOT NULL UNIQUE,
     cpf_cifrado   TEXT NOT NULL,
     cpf_indice    TEXT NOT NULL UNIQUE,
     cpf_mascarado TEXT NOT NULL,
-    senha_hash    TEXT NOT NULL,
+    senha_hash_cifrado TEXT NOT NULL,
     totp_cifrado  TEXT NOT NULL
 )"""
 
@@ -63,8 +70,8 @@ def chaves_do_arquivo(caminho: Path, meu_cofre: cofre.Roteador) -> Chaves:
     """Cria (na primeira vez) e lê as chaves, guardadas cifradas pelo cofre num arquivo separado do banco."""
     if not caminho.exists():
         novas = {"indice": secrets.token_bytes(32).hex(), "auditoria": secrets.token_bytes(32).hex()}
-        caminho.write_text(meu_cofre.proteger_texto(json.dumps(novas)), encoding="ascii")
-    dados = json.loads(meu_cofre.abrir_texto(caminho.read_text(encoding="ascii")))
+        caminho.write_text(meu_cofre.proteger_texto(json.dumps(novas), contexto="exemplo/chaves"), encoding="ascii")
+    dados = json.loads(meu_cofre.abrir_texto(caminho.read_text(encoding="ascii"), contexto="exemplo/chaves"))
     return Chaves(bytes.fromhex(dados["indice"]), bytes.fromhex(dados["auditoria"]))
 
 
@@ -87,25 +94,33 @@ class Clientes:
         finally:
             c.close()
 
-    def cadastrar(self, nome: str, email: str, cpf: str, senha: str) -> tuple[int, str]:
+    def _cifrar(self, id_: str, coluna: str, valor: str) -> str:
+        return self._cofre.proteger_texto(valor, contexto=f"clientes/{id_}/{coluna}")
+
+    def _abrir(self, id_: str, coluna: str, guardado: str) -> str:
+        """Só abre na linha e na coluna em que foi cifrado; fora delas, `cofre.DadoRecusado`."""
+        return self._cofre.abrir_texto(guardado, contexto=f"clientes/{id_}/{coluna}")
+
+    def cadastrar(self, nome: str, email: str, cpf: str, senha: str) -> tuple[str, str]:
         """Devolve o id e o segredo do 2º fator (mostrado UMA vez, no QR; no banco ele só fica cifrado)."""
         if erros := senhas.problemas(senha, email, nome):
             raise ValueError("; ".join(erros))
         if len(indice.normalizar_documento(cpf)) != 11:
             raise ValueError("o CPF precisa de 11 dígitos")
-        segredo, cifrar = totp.novo_segredo(), self._cofre.proteger_texto
-        linha = (cifrar(nome.strip()), cifrar(indice.normalizar_email(email)), self._email.indice(email),
-                 cifrar(indice.normalizar_documento(cpf)), self._cpf.indice(cpf), indice.mascarar_documento(cpf),
-                 self._senhas.gerar_hash(senha), cifrar(segredo))
+        id_, segredo = str(uuid.uuid4()), totp.novo_segredo()     # o id vem antes: ele faz parte do contexto
+        linha = (id_, self._cifrar(id_, "nome", nome.strip()),
+                 self._cifrar(id_, "email", indice.normalizar_email(email)), self._email.indice(email),
+                 self._cifrar(id_, "cpf", indice.normalizar_documento(cpf)), self._cpf.indice(cpf),
+                 indice.mascarar_documento(cpf), self._cifrar(id_, "senha", self._senhas.gerar_hash(senha)),
+                 self._cifrar(id_, "totp", segredo))
         try:
             with self._conexao() as c:
-                novo = c.execute("INSERT INTO clientes (nome_cifrado, email_cifrado, email_indice, cpf_cifrado, "
-                                 "cpf_indice, cpf_mascarado, senha_hash, totp_cifrado) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                                 linha).lastrowid
+                c.execute("INSERT INTO clientes (id, nome_cifrado, email_cifrado, email_indice, cpf_cifrado, cpf_indice,"
+                          " cpf_mascarado, senha_hash_cifrado, totp_cifrado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", linha)
         except sqlite3.IntegrityError as e:              # o UNIQUE do índice barra o repetido sem saber o valor
             raise ValueError("já existe um cliente com este e-mail ou CPF") from e
-        self.trilha.registrar("sistema", "cliente.cadastrado", {"cliente": novo})     # só o id, nunca o dado pessoal
-        return novo, segredo
+        self.trilha.registrar("sistema", "cliente.cadastrado", {"cliente": id_})      # só o id, nunca o dado pessoal
+        return id_, segredo
 
     def buscar_por_email(self, email: str) -> dict | None:
         return self._buscar("email_indice", self._email.indice(email))
@@ -119,17 +134,18 @@ class Clientes:
         if linha is None:
             return None
         id_, nome_cifrado, email_cifrado, email_indice, cpf_mascarado = linha
-        email = self._cofre.abrir_texto(email_cifrado)
-        if not self._email.confere(email, email_indice):  # conferência cruzada: o cifrado é mesmo desta linha?
-            raise ValueError(f"cliente {id_}: o e-mail cifrado não confere com o índice da linha (trocado?)")
-        return {"id": id_, "nome": self._cofre.abrir_texto(nome_cifrado), "email": email, "cpf": cpf_mascarado}
+        email = self._abrir(id_, "email", email_cifrado)
+        if not self._email.confere(email, email_indice):  # o índice (que não é cifrado) é mesmo desta linha?
+            raise cofre.DadoRecusado(f"cliente {id_}: o índice do e-mail não confere com o e-mail da linha (trocado?)")
+        return {"id": id_, "nome": self._abrir(id_, "nome", nome_cifrado), "email": email, "cpf": cpf_mascarado}
 
-    def entrar(self, email: str, senha: str) -> int | None:
+    def entrar(self, email: str, senha: str) -> str | None:
         """Só a senha (o 2º fator está em `fluxo_de_login.py`). E-mail inexistente gasta o mesmo tempo de um errado."""
         with self._conexao() as c:
-            linha = c.execute("SELECT id, senha_hash FROM clientes WHERE email_indice = ?",
+            linha = c.execute("SELECT id, senha_hash_cifrado FROM clientes WHERE email_indice = ?",
                               (self._email.indice(email),)).fetchone()
-        ok = self._senhas.verificar(senha, linha[1] if linha else self._senhas.hash_falso()) and linha is not None
+        guardado = self._abrir(linha[0], "senha", linha[1]) if linha else self._senhas.hash_falso()
+        ok = self._senhas.verificar(senha, guardado) and linha is not None
         self.trilha.registrar(f"cliente:{linha[0]}" if ok else "anonimo", "login.ok" if ok else "login.falhou")
         return linha[0] if ok else None
 

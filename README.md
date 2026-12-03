@@ -23,7 +23,7 @@ dependência obrigatória.**
 ## As peças
 | Módulo | O que faz | O que vai além do básico |
 |---|---|---|
-| `cofre` | Cifra segredos com o **DPAPI** (Windows) ou **AES-256-GCM** (Linux/nuvem) | Cada valor diz quem o cifrou: trocar o cofre não impede abrir o antigo. Chave mestra do gerenciador de segredos. Falha fechada: sem cofre, recusa. |
+| `cofre` | Cifra segredos com o **DPAPI** (Windows) ou **AES-256-GCM** (Linux/nuvem) | Cada valor diz quem o cifrou: trocar o cofre não impede abrir o antigo. **Contexto por valor** (`clientes/<id>/nome`): copiado para outra linha, não abre. Chave mestra do gerenciador de segredos. Falha fechada: sem cofre, recusa. |
 | `senhas` | Hash **scrypt** (parâmetros da OWASP) e política de senha (NIST SP 800-63B) | Parâmetros no próprio hash (endurece depois); `hash_falso` para o login não revelar quem tem conta; recusa as 5000 mais vazadas. |
 | `totp` | Segundo fator (RFC 6238), compatível com os aplicativos autenticadores | De **uso único** (o mesmo código não vale duas vezes); só dígitos ASCII; códigos de recuperação de 120 bits guardados como HMAC. |
 | `auditoria` | Registro só de acréscimo, **encadeado por HMAC** | **Âncora** fora do banco que pega até o apagamento do fim; numeração dentro da trava (sem corrida); recusa CPF, CNPJ e e-mail no detalhe. |
@@ -61,9 +61,9 @@ pede:
 
 | No banco | Proteção | Peça |
 |---|---|---|
-| nome, e-mail, CPF, segredo do 2º fator | cifrados (DPAPI ou AES-256-GCM) | `cofre` |
+| nome, e-mail, CPF, segredo do 2º fator | cifrados e **amarrados à linha e à coluna** (DPAPI ou AES-256-GCM) | `cofre` |
 | e-mail e CPF para **buscar** | índice cego: HMAC com uma chave que fica fora do banco | `indice` |
-| senha | hash scrypt: só confere, nunca volta a ser senha | `senhas` |
+| senha | hash scrypt (só confere, nunca volta a ser senha), também cifrado e amarrado | `senhas` + `cofre` |
 | CPF na listagem | `•••.•••.•••-25` | `indice` |
 | quem fez o quê | trilha encadeada, só com ids | `auditoria` |
 
@@ -79,7 +79,9 @@ cpf.indice("529.982.247-25") == cpf.indice("52998224725")    # True: WHERE cpf_i
 | tenta desfazer o índice testando os ~10^9 CPFs | não consegue: sem a chave do HMAC, não há o que calcular |
 | leva também o arquivo de chaves | as chaves estão cifradas pelo cofre (a conta do Windows ou a chave mestra do gerenciador de segredos) |
 | altera ou apaga a trilha | `verificar()` aponta onde; a âncora pega até o apagamento do fim |
-| troca o e-mail cifrado de dois clientes | a busca recusa: o valor aberto não confere com o índice da linha |
+| pode escrever no banco e copia o nome cifrado de um cliente para outro | não abre: cada valor é cifrado com o contexto `clientes/<id>/<coluna>` |
+| grava na linha de outro cliente o hash de uma senha que conhece | não entra: o hash também vai cifrado e amarrado à linha |
+| troca o índice de dois clientes | a busca recusa: o e-mail aberto não confere com o índice da linha |
 
 **A prova:** o exemplo [exemplos/banco_protegido.py](exemplos/banco_protegido.py) monta um cadastro em SQLite, e o
 teste lê o **arquivo cru** (com o WAL) procurando o nome, o e-mail, o CPF, a senha e o segredo do 2º fator, em texto,
@@ -97,8 +99,8 @@ codifica em base64 reprovam.
 
 **Os limites:**
 - a busca é só por igualdade;
-- o cifrado não é amarrado à linha: quem pode **escrever** no banco consegue trocar o nome cifrado de dois clientes
-  (só o e-mail tem a conferência cruzada).
+- quem pode **escrever** no banco ainda consegue apagar uma linha ou voltá-la inteira a um backup antigo: o contexto
+  amarra o valor à linha e à coluna, não à versão.
 
 ## Decisões
 O porquê de cada escolha, a alternativa que ficou de fora e o limite honesto estão em
@@ -129,7 +131,7 @@ python -m pip install "kit-seguranca[aesgcm] @ git+https://github.com/vitor2054m
 - O DPAPI protege contra outra conta e outro computador, não contra um programa rodando como o próprio usuário.
 - Na auditoria, quem tem a chave refaz a cadeia. A proteção é contra quem mexe no armazenamento sem ela.
 - O QR é uma implementação própria; em produção, o padrão é a biblioteca mantida. O porquê está em `docs/decisoes.md`.
-- Versão 0.2.0, fora do PyPI: a API ainda pode mudar.
+- Versão 0.3.0, fora do PyPI: a API ainda pode mudar.
 
 ## Sobre
 Projeto pessoal, extraído e generalizado com apoio de IA (Claude Code) como par de programação. As decisões e os

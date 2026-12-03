@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kit-seguranca"
+version = "0.1.0"
+description = "Cofre (DPAPI/AES-GCM), senhas scrypt, TOTP, auditoria encadeada por HMAC e QR code — sem dependência obrigatória"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["seguranca", "lgpd", "totp", "2fa", "scrypt", "hmac", "auditoria", "aes-gcm", "dpapi", "qrcode"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Security",
+]
+
+[project.optional-dependencies]
+aesgcm = ["cryptography>=50"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+kit_seguranca = ["dados/*.txt"]

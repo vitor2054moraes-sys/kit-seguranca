@@ -1,0 +1,5 @@
+# Só para os testes (a biblioteca não tem dependência obrigatória). Versões fixas, com 2+ semanas de publicação.
+pytest==9.2.0
+cryptography==50.0.2      # 2026-09-30 — testes do CofreAesGcm (extra opcional "aesgcm")
+cffi==2.1.1
+pycparser==3.12

@@ -1,0 +1,33 @@
+# Integração contínua: os testes em Linux (Python 3.11, 3.12 e 3.13) e no Windows, e o pacote montando.
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Dependências dos testes (versões fixas)
+        run: python -m pip install -r requirements-dev.txt
+      - name: O pacote monta e instala (sem dependência obrigatória)
+        run: python -m pip install .
+      - name: Testes
+        run: python -m pytest -q -rs

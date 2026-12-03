@@ -61,6 +61,38 @@ Cada peça tem:
 - **Sem dado pessoal:** CPF, CNPJ e e-mail são recusados no detalhe (LGPD, defesa em profundidade).
 - **Limite:** quem tem a chave refaz tudo. A proteção é contra quem mexe no armazenamento sem ela.
 
+## Banco: por que índice cego, e o que fica de fora?
+- **Cada coluna, a proteção do seu uso:**
+  - o que se **mostra** (nome, e-mail, CPF) vai cifrado;
+  - o que se **busca** (e-mail, CPF) ganha também um índice cego;
+  - o que só se **confere** (senha) vira hash scrypt.
+- **Por que HMAC no índice, e não SHA-256:**
+  - um CPF tem ~10^9 possibilidades, e o SHA-256 de todas sai em segundos (o índice se "desfaz");
+  - com HMAC, sem a chave não há o que calcular.
+- **A chave do índice busca, mas não abre nada:** quem a tem sem o cofre só consegue testar valores um a um.
+- **Normalização e contexto:**
+  - `529.982.247-25` e `52998224725` dão o mesmo índice;
+  - o contexto (`"email"`, `"cpf"`) separa os campos: o mesmo valor em dois campos não se cruza;
+  - o formato é contrato (mudar invalida os índices gravados), e um teste o segura.
+- **Repetido barrado sem saber o valor:** `UNIQUE` no índice.
+- **Conferência cruzada:** o e-mail aberto é conferido contra o índice da própria linha. Pega quem trocou o cifrado de
+  dois clientes.
+- **Alternativas que ficaram de fora:**
+  - *cifra determinística (AES-SIV)* serviria para buscar, mas a mesma chave busca e abre, e ela exige dependência;
+  - *o banco inteiro cifrado (SQLCipher, TDE)* protege o arquivo, mas não o dump lógico, nem quem lê pelo SQL, e exige
+    um binário. É complementar: cuida do disco, enquanto esta parte cuida do campo.
+- **Por que o teste lê o arquivo cru, com controles:**
+  - "não achou nada" só vale se a varredura acharia;
+  - a primeira versão procurava só texto e não reprovaria um "cofre" que apenas codifica em base64 (o valor guardado é
+    base64). A checagem de mutação mostrou isso;
+  - hoje ela procura também hex e base64, nos três alinhamentos, e um teste com um cofre falso prova que pega.
+- **Limites:**
+  - só igualdade;
+  - o índice revela valores repetidos;
+  - os 2 últimos dígitos do CPF ficam visíveis;
+  - o cifrado não é amarrado à linha (o dado associado é fixo por app), então quem pode escrever no banco troca nomes
+    cifrados entre linhas. Amarrar ao id e à coluna é o próximo passo natural.
+
 ## QR code: por que não usar uma biblioteca?
 - **Em produção, a biblioteca mantida é o padrão,** e o trade-off é assumido.
 - **Por que esta existe:**

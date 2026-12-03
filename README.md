@@ -1,7 +1,8 @@
 # kit-seguranca
 
 **Peças de segurança para apps Python que guardam dados pessoais: cofre (DPAPI ou AES-256-GCM), senhas com scrypt,
-segundo fator TOTP, auditoria encadeada por HMAC e QR code. Sem dependência obrigatória.**
+segundo fator TOTP, auditoria encadeada por HMAC, índice cego para buscar sem guardar em claro e QR code. Sem
+dependência obrigatória.**
 
 [![CI](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml)
 ![Python 3.11 a 3.13](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
@@ -26,6 +27,7 @@ segundo fator TOTP, auditoria encadeada por HMAC e QR code. Sem dependência obr
 | `senhas` | Hash **scrypt** (parâmetros da OWASP) e política de senha (NIST SP 800-63B) | Parâmetros no próprio hash (endurece depois); `hash_falso` para o login não revelar quem tem conta; recusa as 5000 mais vazadas. |
 | `totp` | Segundo fator (RFC 6238), compatível com os aplicativos autenticadores | De **uso único** (o mesmo código não vale duas vezes); só dígitos ASCII; códigos de recuperação de 120 bits guardados como HMAC. |
 | `auditoria` | Registro só de acréscimo, **encadeado por HMAC** | **Âncora** fora do banco que pega até o apagamento do fim; numeração dentro da trava (sem corrida); recusa CPF, CNPJ e e-mail no detalhe. |
+| `indice` | **Índice cego**: busca por e-mail ou CPF sem o valor em claro no banco | HMAC com chave (o SHA-256 puro de um CPF se desfaz em segundos); normalização (`529.982.247-25` = `52998224725`); um contexto por campo; máscara `•••.•••.•••-25`. |
 | `qrcode` | QR code em Python puro (ISO/IEC 18004) para o `otpauth://` | Conferido contra a `segno` em 560 combinações; SVG em `data:` que passa numa CSP restrita. |
 
 ## Em 30 segundos
@@ -53,10 +55,56 @@ print(trilha.verificar())                        # {'ok': True, 'total': 1, ...}
 ```
 O exemplo completo, que roda: [exemplos/fluxo_de_login.py](exemplos/fluxo_de_login.py).
 
+## Como o banco fica protegido
+Quem copia o arquivo do banco (ou um backup) não leva nenhum dado pessoal. Cada coluna recebe a proteção que o uso dela
+pede:
+
+| No banco | Proteção | Peça |
+|---|---|---|
+| nome, e-mail, CPF, segredo do 2º fator | cifrados (DPAPI ou AES-256-GCM) | `cofre` |
+| e-mail e CPF para **buscar** | índice cego: HMAC com uma chave que fica fora do banco | `indice` |
+| senha | hash scrypt: só confere, nunca volta a ser senha | `senhas` |
+| CPF na listagem | `•••.•••.•••-25` | `indice` |
+| quem fez o quê | trilha encadeada, só com ids | `auditoria` |
+
+```python
+from kit_seguranca import indice
+cpf = indice.IndiceCego(chave_do_indice, "cpf", indice.normalizar_documento)   # chave: 32 bytes, do cofre
+cpf.indice("529.982.247-25") == cpf.indice("52998224725")    # True: WHERE cpf_indice = ? acha sem o CPF em claro
+```
+
+| Se alguém... | O que acontece |
+|---|---|
+| copia o banco ou um backup | encontra texto cifrado, hashes e HMACs |
+| tenta desfazer o índice testando os ~10^9 CPFs | não consegue: sem a chave do HMAC, não há o que calcular |
+| leva também o arquivo de chaves | as chaves estão cifradas pelo cofre (a conta do Windows ou a chave mestra do gerenciador de segredos) |
+| altera ou apaga a trilha | `verificar()` aponta onde; a âncora pega até o apagamento do fim |
+| troca o e-mail cifrado de dois clientes | a busca recusa: o valor aberto não confere com o índice da linha |
+
+**A prova:** o exemplo [exemplos/banco_protegido.py](exemplos/banco_protegido.py) monta um cadastro em SQLite, e o
+teste lê o **arquivo cru** (com o WAL) procurando o nome, o e-mail, o CPF, a senha e o segredo do 2º fator, em texto,
+hex e base64. Nada aparece. Dois controles mostram que a varredura acharia: um banco em claro e um "cofre" que só
+codifica em base64 reprovam.
+
+**Fora do escopo:**
+- cifrar o disco (BitLocker, LUKS) e as permissões do servidor do banco ficam com a infraestrutura;
+- contra injeção de SQL, consultas parametrizadas (`?`), como no exemplo;
+- quem controla o app em execução abre o cofre, como o próprio app.
+
+**O que o banco ainda revela:**
+- que dois registros têm o mesmo e-mail ou CPF (o índice é determinístico: é isso que permite buscar);
+- os 2 últimos dígitos do CPF e o tamanho aproximado de cada valor.
+
+**Os limites:**
+- a busca é só por igualdade;
+- o cifrado não é amarrado à linha: quem pode **escrever** no banco consegue trocar o nome cifrado de dois clientes
+  (só o e-mail tem a conferência cruzada).
+
 ## Decisões
 O porquê de cada escolha, a alternativa que ficou de fora e o limite honesto estão em
 [docs/decisoes.md](docs/decisoes.md). Entre elas: por que scrypt e não SHA-256; por que HMAC encadeado e não um log
-comum; o que a âncora resolve; por que um QR próprio, com o trade-off reconhecido.
+comum; o que a âncora resolve; por que índice cego e não SHA-256 ou o banco inteiro cifrado; por que um QR próprio,
+com o trade-off reconhecido.
 
 ## Testes
 ```bash
@@ -67,6 +115,7 @@ python -m pytest -q
 - **Auditoria:** cada tipo de adulteração (alterar, apagar no meio, apagar o fim, apagar tudo, chave errada, âncora
   mexida) e seis escritas ao mesmo tempo.
 - **QR:** um vetor conferido com a `segno`.
+- **Banco:** o arquivo cru não tem nenhum dado pessoal; os controles provam que a varredura acharia.
 - **Cofre:** o DPAPI de verdade no Windows e o AES-GCM onde há `cryptography`.
 - **CI:** Linux (Python 3.11, 3.12, 3.13) e Windows, com o pacote montando.
 
@@ -80,7 +129,7 @@ python -m pip install "kit-seguranca[aesgcm] @ git+https://github.com/vitor2054m
 - O DPAPI protege contra outra conta e outro computador, não contra um programa rodando como o próprio usuário.
 - Na auditoria, quem tem a chave refaz a cadeia. A proteção é contra quem mexe no armazenamento sem ela.
 - O QR é uma implementação própria; em produção, o padrão é a biblioteca mantida. O porquê está em `docs/decisoes.md`.
-- Versão 0.1.0, fora do PyPI: a API ainda pode mudar.
+- Versão 0.2.0, fora do PyPI: a API ainda pode mudar.
 
 ## Sobre
 Projeto pessoal, extraído e generalizado com apoio de IA (Claude Code) como par de programação. As decisões e os

@@ -83,9 +83,12 @@ class ArmazemSqlite:
         if not re.fullmatch(r"[a-z_]+", tabela):
             raise ValueError("nome de tabela inválido")
         self.caminho, self.tabela = str(caminho), tabela
-        with self._conexao() as c:
+        c = self._conexao()                     # `with sqlite3.connect()` faz COMMIT mas NÃO fecha: fechar à mão
+        try:
             c.execute(f"CREATE TABLE IF NOT EXISTS {tabela} (seq INTEGER PRIMARY KEY, em TEXT NOT NULL, ator TEXT NOT NULL,"
                       " acao TEXT NOT NULL, detalhe_json TEXT NOT NULL, hash_anterior TEXT NOT NULL, hash TEXT NOT NULL)")
+        finally:
+            c.close()
 
     def _conexao(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.caminho, timeout=15, isolation_level=None)

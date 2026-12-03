@@ -1,7 +1,8 @@
 # kit-seguranca
 
 **Security building blocks for Python apps that hold personal data: a vault (DPAPI or AES-256-GCM), scrypt passwords,
-TOTP two-factor authentication, an HMAC-chained audit log and a QR code generator. No required dependencies.**
+TOTP two-factor authentication, an HMAC-chained audit log, a blind index for lookups without plaintext, and a QR code
+generator. No required dependencies.**
 
 [![CI](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml)
 ![Python 3.11 to 3.13](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
@@ -27,6 +28,7 @@ TOTP two-factor authentication, an HMAC-chained audit log and a QR code generato
 | `senhas` (passwords) | **scrypt** hashing (OWASP parameters) and a NIST SP 800-63B password policy | Parameters live inside the hash, so it can be hardened later. `hash_falso` keeps logins from revealing which accounts exist. Rejects the 5,000 most leaked passwords. |
 | `totp` | Two-factor codes (RFC 6238), compatible with authenticator apps | **Single use** (the same code never works twice); ASCII digits only; 120-bit recovery codes stored as HMACs. |
 | `auditoria` (audit log) | Append-only log, **chained with HMAC** | An **anchor** outside the database catches even deletion of the chain's tail. Numbering happens inside the lock (no race). Rejects anything that looks like a CPF, CNPJ or e-mail. |
+| `indice` (index) | **Blind index**: find a record by e-mail or CPF without storing it in plaintext | Keyed HMAC (a plain SHA-256 of a CPF is reversed in seconds); normalization (`529.982.247-25` = `52998224725`); one context per field; `•••.•••.•••-25` masking. |
 | `qrcode` | Pure-Python QR codes (ISO/IEC 18004) for `otpauth://` URIs | Checked against `segno` in 560 combinations; an SVG `data:` image that passes a strict CSP. |
 
 ## In 30 seconds
@@ -49,16 +51,62 @@ print(log.verificar())                           # {'ok': True, 'total': 1, ...}
 ```
 A complete, runnable example: [exemplos/fluxo_de_login.py](exemplos/fluxo_de_login.py).
 
+## How the database stays protected
+Whoever copies the database file (or a backup) takes no personal data with it. Each column gets the protection its use
+calls for:
+
+| In the database | Protection | Module |
+|---|---|---|
+| name, e-mail, CPF (Brazilian taxpayer ID), 2FA secret | encrypted (DPAPI or AES-256-GCM) | `cofre` |
+| e-mail and CPF for **lookups** | blind index: an HMAC whose key lives outside the database | `indice` |
+| password | scrypt hash: can be checked, never reversed | `senhas` |
+| CPF in listings | `•••.•••.•••-25` | `indice` |
+| who did what | chained audit trail, ids only | `auditoria` |
+
+```python
+from kit_seguranca import indice
+cpf = indice.IndiceCego(index_key, "cpf", indice.normalizar_documento)   # key: 32 bytes, from the vault
+cpf.indice("529.982.247-25") == cpf.indice("52998224725")    # True: WHERE cpf_indice = ? finds it, no plaintext CPF
+```
+
+| If someone... | What happens |
+|---|---|
+| copies the database or a backup | they get ciphertext, hashes and HMACs |
+| tries to reverse the index by testing all ~10^9 CPFs | they can't: without the HMAC key there is nothing to compute |
+| also takes the key file | the keys are encrypted by the vault (the Windows account, or the master key from the secrets manager) |
+| edits or deletes the audit trail | `verificar()` points to where; the anchor even catches a deleted tail |
+| swaps the encrypted e-mails of two customers | the lookup refuses: the decrypted value doesn't match the row's index |
+
+**The proof:** the example [exemplos/banco_protegido.py](exemplos/banco_protegido.py) builds a SQLite customer table,
+and a test reads the **raw file** (WAL included) looking for the name, e-mail, CPF, password and 2FA secret, as text, hex
+and base64. Nothing shows up. Two controls prove the scan would catch them: a plaintext database and a "vault" that only
+base64-encodes both fail.
+
+**Out of scope:**
+- disk encryption (BitLocker, LUKS) and database server permissions belong to the infrastructure;
+- against SQL injection, parameterized queries (`?`), as in the example;
+- whoever controls the running app can open the vault, just like the app itself.
+
+**What the database still reveals:**
+- that two records share an e-mail or CPF (the index is deterministic; that's what makes lookups work);
+- the last 2 digits of the CPF and the rough length of each value.
+
+**The limits:**
+- lookups are equality only;
+- ciphertexts aren't bound to their row: someone who can **write** to the database could swap two customers' encrypted
+  names (only the e-mail has the cross-check).
+
 ## Design decisions
 [docs/decisoes.md](docs/decisoes.md) (Portuguese) explains each choice, the alternative left out and the honest limit.
-Among them: why scrypt and not SHA-256, why an HMAC chain and not a plain log, what the anchor solves, and why an in-house
-QR code (with the trade-off acknowledged).
+Among them: why scrypt and not SHA-256, why an HMAC chain and not a plain log, what the anchor solves, why a blind index and not
+SHA-256 or a fully encrypted database, and why an in-house QR code (with the trade-off acknowledged).
 
 ## Tests
 - **TOTP:** the official RFC 6238 vectors (SHA-1, SHA-256, SHA-512).
 - **Audit log:** every kind of tampering (edit, delete in the middle, delete the tail, delete everything, wrong key,
   edited anchor) and six concurrent writers.
 - **QR code:** a reference vector checked against `segno`.
+- **Database:** the raw file holds no personal data; the controls prove the scan would find it.
 - **Vault:** the real DPAPI on Windows and AES-GCM wherever `cryptography` is installed.
 - **CI:** Linux (Python 3.11, 3.12 and 3.13) and Windows, with the package building.
 
@@ -66,7 +114,7 @@ QR code (with the trade-off acknowledged).
 - DPAPI protects against another account or another computer, not against a program running as the same user.
 - Whoever holds the audit key can rebuild the chain. The protection is against tampering without it.
 - The QR code is an in-house implementation; in production, a maintained library is the default.
-- Version 0.1.0 and not on PyPI: the API may still change.
+- Version 0.2.0 and not on PyPI: the API may still change.
 
 ## About
 A personal project, extracted and generalized with AI assistance (Claude Code) as a pair programmer. The decisions and

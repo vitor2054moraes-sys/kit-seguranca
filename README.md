@@ -131,7 +131,11 @@ python -m pip install "kit-seguranca[aesgcm] @ git+https://github.com/vitor2054m
 - O DPAPI protege contra outra conta e outro computador, não contra um programa rodando como o próprio usuário.
 - Na auditoria, quem tem a chave refaz a cadeia. A proteção é contra quem mexe no armazenamento sem ela.
 - O QR é uma implementação própria; em produção, o padrão é a biblioteca mantida. O porquê está em `docs/decisoes.md`.
-- Versão 0.3.0, fora do PyPI: a API ainda pode mudar.
+- Versão 0.3.1, fora do PyPI: a API ainda pode mudar.
+
+## Licença
+[MIT](LICENSE). A lista das senhas mais vazadas (`dados/senhas_comuns.txt`) vem do SecLists, também MIT (o aviso está no
+próprio arquivo).
 
 ## Sobre
 Projeto pessoal, extraído e generalizado com apoio de IA (Claude Code) como par de programação. As decisões e os

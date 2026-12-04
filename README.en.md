@@ -116,7 +116,11 @@ SHA-256 or a fully encrypted database, and why an in-house QR code (with the tra
 - DPAPI protects against another account or another computer, not against a program running as the same user.
 - Whoever holds the audit key can rebuild the chain. The protection is against tampering without it.
 - The QR code is an in-house implementation; in production, a maintained library is the default.
-- Version 0.3.0 and not on PyPI: the API may still change.
+- Version 0.3.1 and not on PyPI: the API may still change.
+
+## License
+[MIT](LICENSE). The leaked-password list (`dados/senhas_comuns.txt`) comes from SecLists, also MIT (the notice is in the
+file itself).
 
 ## About
 A personal project, extracted and generalized with AI assistance (Claude Code) as a pair programmer. The decisions and

@@ -1,8 +1,8 @@
 # kit-seguranca
 
 **Peças de segurança para apps Python que guardam dados pessoais: cofre (DPAPI ou AES-256-GCM), senhas com scrypt,
-segundo fator TOTP, auditoria encadeada por HMAC, índice cego para buscar sem guardar em claro e QR code. Sem
-dependência obrigatória.**
+segundo fator TOTP, limitador de tentativas contra força bruta, auditoria encadeada por HMAC, índice cego para buscar
+sem guardar em claro e QR code. Sem dependência obrigatória.**
 
 [![CI](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml)
 ![Python 3.11 a 3.13](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
@@ -26,6 +26,7 @@ dependência obrigatória.**
 | `cofre` | Cifra segredos com o **DPAPI** (Windows) ou **AES-256-GCM** (Linux/nuvem) | Cada valor diz quem o cifrou: trocar o cofre não impede abrir o antigo. **Contexto por valor** (`clientes/<id>/nome`): copiado para outra linha, não abre. Chave mestra do gerenciador de segredos. Falha fechada: sem cofre, recusa. |
 | `senhas` | Hash **scrypt** (parâmetros da OWASP) e política de senha (NIST SP 800-63B) | Parâmetros no próprio hash (endurece depois); `hash_falso` para o login não revelar quem tem conta; recusa as 5000 mais vazadas. |
 | `totp` | Segundo fator (RFC 6238), compatível com os aplicativos autenticadores | De **uso único** (o mesmo código não vale duas vezes); só dígitos ASCII; códigos de recuperação de 120 bits guardados como HMAC. |
+| `limitador` | Limite de tentativas contra **força bruta**, no login e no 2º fator | Conta **antes** de conferir (sem corrida; quem está em espera nem roda o scrypt). Espera que dobra no par conta + endereço: a dona entra de outro lugar. Janelas por conta, endereço e geral. No armazém, só HMAC. |
 | `auditoria` | Registro só de acréscimo, **encadeado por HMAC** | **Âncora** fora do banco que pega até o apagamento do fim; numeração dentro da trava (sem corrida); recusa CPF, CNPJ e e-mail no detalhe. |
 | `indice` | **Índice cego**: busca por e-mail ou CPF sem o valor em claro no banco | HMAC com chave (o SHA-256 puro de um CPF se desfaz em segundos); normalização (`529.982.247-25` = `52998224725`); um contexto por campo; máscara `•••.•••.•••-25`. |
 | `qrcode` | QR code em Python puro (ISO/IEC 18004) para o `otpauth://` | Conferido contra a `segno` em 560 combinações; SVG em `data:` que passa numa CSP restrita. |
@@ -102,10 +103,45 @@ codifica em base64 reprovam.
 - quem pode **escrever** no banco ainda consegue apagar uma linha ou voltá-la inteira a um backup antigo: o contexto
   amarra o valor à linha e à coluna, não à versão.
 
+## Contra força bruta
+O `limitador` fica na frente do login. Ele conta a tentativa **antes** de conferir a senha, e quem está em espera nem
+chega ao scrypt.
+
+```python
+from kit_seguranca import limitador
+limite = limitador.Limitador(chave, limitador.ArmazemSqlite("tentativas.db"))   # chave: 32 bytes, do cofre
+
+def entrar(email, senha, endereco):
+    try:
+        limite.tentativa(conta=email, endereco=endereco)   # ANTES de procurar a conta
+    except limitador.MuitasTentativas as e:
+        return 429, str(e)                                  # "muitas tentativas; tente de novo em 15 min"
+    ...                                                     # confere a senha (hash_falso se a conta não existe)
+    limite.acertou(conta=email, endereco=endereco)          # só no login certo
+```
+
+| Regra padrão (`PADRAO_LOGIN`) | Contra quem | O efeito |
+|---|---|---|
+| conta + endereço: 5 falhas seguidas, depois espera de 15 min que dobra até 24 h | um lugar adivinhando a senha de uma conta | 11 senhas no 1º dia, depois 1 por dia |
+| conta: 100 por dia (o teto do NIST SP 800-63B) | a mesma conta, de muitos lugares | o ataque distribuído também para |
+| endereço: 100 em 10 min | um lugar testando muitas contas | a 101ª espera a mais antiga sair da janela |
+| geral: 1000 por minuto | todos juntos | teto contra ataque em massa (ajuste ao tamanho do app) |
+
+- **A dona entra de outro lugar:** a espera é do par conta + endereço. O exemplo simula 30 dias de ataque, e ela entra
+  no fim.
+- **Não revela quem tem conta:** e-mail sem conta conta igual e recebe a mesma resposta.
+- **2º fator:** `PADRAO_SEGUNDO_FATOR` (10 falhas seguidas, depois a mesma espera). Um ano de chutes dá 380 tentativas:
+  chance de acertar o código abaixo de 0,12%. Sem limite, o milhão de códigos se esgota.
+- **Sem dado pessoal:** e-mail e endereço viram HMAC, e o teste lê o arquivo cru.
+- **Recusada não conta:** martelar durante a espera não a estica.
+
+O exemplo completo, que roda: [exemplos/forca_bruta.py](exemplos/forca_bruta.py).
+
 ## Decisões
 O porquê de cada escolha, a alternativa que ficou de fora e o limite honesto estão em
 [docs/decisoes.md](docs/decisoes.md). Entre elas: por que scrypt e não SHA-256; por que HMAC encadeado e não um log
-comum; o que a âncora resolve; por que índice cego e não SHA-256 ou o banco inteiro cifrado; por que um QR próprio,
+comum; o que a âncora resolve; por que índice cego e não SHA-256 ou o banco inteiro cifrado; por que contar a
+tentativa antes de conferir a senha, e por que a regra por conta é janela e não espera que dobra; por que um QR próprio,
 com o trade-off reconhecido.
 
 ## Testes
@@ -118,6 +154,11 @@ python -m pytest -q
   mexida) e seis escritas ao mesmo tempo.
 - **QR:** um vetor conferido com a `segno`.
 - **Banco:** o arquivo cru não tem nenhum dado pessoal; os controles provam que a varredura acharia.
+- **Limitador:**
+  - um ano de ataque num relógio simulado, contra o login e contra o 2º fator;
+  - 20 tentativas ao mesmo tempo, de dois "processos" no mesmo arquivo: passam exatamente 5;
+  - o arquivo cru sem e-mail nem endereço;
+  - um armazém de terceiros que nunca apaga nada, para provar que a lógica não depende da faxina.
 - **Cofre:** o DPAPI de verdade no Windows e o AES-GCM onde há `cryptography`.
 - **CI:** Linux (Python 3.11, 3.12, 3.13) e Windows, com o pacote montando.
 
@@ -131,7 +172,13 @@ python -m pip install "kit-seguranca[aesgcm] @ git+https://github.com/vitor2054m
 - O DPAPI protege contra outra conta e outro computador, não contra um programa rodando como o próprio usuário.
 - Na auditoria, quem tem a chave refaz a cadeia. A proteção é contra quem mexe no armazenamento sem ela.
 - O QR é uma implementação própria; em produção, o padrão é a biblioteca mantida. O porquê está em `docs/decisoes.md`.
-- Versão 0.3.1, fora do PyPI: a API ainda pode mudar.
+- **Limitador:**
+  - quem tem MUITOS endereços consegue pôr uma conta em espera (100 por dia). É o preço de qualquer limite por conta;
+    um atacante com um endereço só não consegue;
+  - atrás de um proxy, o app precisa passar o endereço real do cliente (o `X-Forwarded-For` só do proxy em que confia).
+    Senão, todos parecem o mesmo endereço;
+  - o armazém em memória é de um processo só; com vários processos ou servidores, o SQLite ou um armazém próprio.
+- Versão 0.4.0, fora do PyPI: a API ainda pode mudar.
 
 ## Licença
 [MIT](LICENSE). A lista das senhas mais vazadas (`dados/senhas_comuns.txt`) vem do SecLists, também MIT (o aviso está no

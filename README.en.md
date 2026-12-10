@@ -1,8 +1,8 @@
 # kit-seguranca
 
 **Security building blocks for Python apps that hold personal data: a vault (DPAPI or AES-256-GCM), scrypt passwords,
-TOTP two-factor authentication, an HMAC-chained audit log, a blind index for lookups without plaintext, and a QR code
-generator. No required dependencies.**
+TOTP two-factor authentication, a brute-force attempt limiter, an HMAC-chained audit log, a blind index for lookups
+without plaintext, and a QR code generator. No required dependencies.**
 
 [![CI](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml)
 ![Python 3.11 to 3.13](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
@@ -27,6 +27,7 @@ generator. No required dependencies.**
 | `cofre` (vault) | Encrypts secrets with **DPAPI** (Windows) or **AES-256-GCM** (Linux/cloud) | Each value says who encrypted it, so switching vaults never strands old data. **Per-value context** (`clientes/<id>/nome`): copied to another row, it won't decrypt. The master key comes from a secrets manager. Fails closed: no vault, no write. |
 | `senhas` (passwords) | **scrypt** hashing (OWASP parameters) and a NIST SP 800-63B password policy | Parameters live inside the hash, so it can be hardened later. `hash_falso` keeps logins from revealing which accounts exist. Rejects the 5,000 most leaked passwords. |
 | `totp` | Two-factor codes (RFC 6238), compatible with authenticator apps | **Single use** (the same code never works twice); ASCII digits only; 120-bit recovery codes stored as HMACs. |
+| `limitador` (limiter) | Attempt limiting against **brute force**, for login and the second factor | Counts **before** checking (no race; a waiting attacker never even reaches scrypt). Doubling waits on the account + address pair, so the owner still gets in from elsewhere. Windows per account, per address and global. Only HMACs in storage. |
 | `auditoria` (audit log) | Append-only log, **chained with HMAC** | An **anchor** outside the database catches even deletion of the chain's tail. Numbering happens inside the lock (no race). Rejects anything that looks like a CPF, CNPJ or e-mail. |
 | `indice` (index) | **Blind index**: find a record by e-mail or CPF without storing it in plaintext | Keyed HMAC (a plain SHA-256 of a CPF is reversed in seconds); normalization (`529.982.247-25` = `52998224725`); one context per field; `•••.•••.•••-25` masking. |
 | `qrcode` | Pure-Python QR codes (ISO/IEC 18004) for `otpauth://` URIs | Checked against `segno` in 560 combinations; an SVG `data:` image that passes a strict CSP. |
@@ -98,10 +99,47 @@ base64-encodes both fail.
 - someone who can **write** to the database can still delete a row or roll a whole row back to an old backup: the
   context binds a value to its row and column, not to its version.
 
+## Against brute force
+The `limitador` sits in front of the login. It counts the attempt **before** the password is checked, and anyone who has
+to wait never reaches scrypt.
+
+```python
+from kit_seguranca import limitador
+limit = limitador.Limitador(key, limitador.ArmazemSqlite("attempts.db"))   # key: 32 bytes, from the vault
+
+def log_in(email, password, address):
+    try:
+        limit.tentativa(conta=email, endereco=address)    # BEFORE looking the account up
+    except limitador.MuitasTentativas as e:
+        return 429, str(e)                                 # "too many attempts; try again in 15 min" (in Portuguese)
+    ...                                                    # check the password (hash_falso if there's no such account)
+    limit.acertou(conta=email, endereco=address)           # only on a successful login
+```
+
+| Default rule (`PADRAO_LOGIN`) | Against | Effect |
+|---|---|---|
+| account + address: 5 consecutive failures, then a 15-minute wait that doubles up to 24 h | one place guessing one account's password | 11 guesses on day one, then 1 a day |
+| account: 100 a day (the NIST SP 800-63B ceiling) | one account, from many places | a distributed attack stops too |
+| address: 100 per 10 min | one place trying many accounts | attempt 101 waits for the oldest to leave the window |
+| global: 1000 per minute | everyone together | a ceiling against mass attacks (size it to the app) |
+
+- **The owner gets in from elsewhere:** the wait belongs to the account + address pair. The example simulates 30 days
+  of attack, and she logs in at the end.
+- **It doesn't reveal which accounts exist:** an e-mail with no account is counted the same way and gets the same
+  answer.
+- **Second factor:** `PADRAO_SEGUNDO_FATOR` (10 consecutive failures, then the same doubling wait). A year of guessing
+  yields 380 attempts: under a 0.12% chance of hitting the code. With no limit, the million codes run out.
+- **No personal data:** e-mails and addresses become HMACs, and the test reads the raw file.
+- **A refused attempt doesn't count:** hammering during the wait doesn't extend it.
+
+The complete, runnable example: [exemplos/forca_bruta.py](exemplos/forca_bruta.py).
+
 ## Design decisions
 [docs/decisoes.md](docs/decisoes.md) (Portuguese) explains each choice, the alternative left out and the honest limit.
 Among them: why scrypt and not SHA-256, why an HMAC chain and not a plain log, what the anchor solves, why a blind index and not
-SHA-256 or a fully encrypted database, and why an in-house QR code (with the trade-off acknowledged).
+SHA-256 or a fully encrypted database, why an attempt is counted before the password is checked (and why the
+per-account rule is a window rather than a doubling wait), and why an in-house QR code (with the trade-off
+acknowledged).
 
 ## Tests
 - **TOTP:** the official RFC 6238 vectors (SHA-1, SHA-256, SHA-512).
@@ -109,6 +147,11 @@ SHA-256 or a fully encrypted database, and why an in-house QR code (with the tra
   edited anchor) and six concurrent writers.
 - **QR code:** a reference vector checked against `segno`.
 - **Database:** the raw file holds no personal data; the controls prove the scan would find it.
+- **Limiter:**
+  - a year of attack on a simulated clock, against the login and against the second factor;
+  - 20 simultaneous attempts from two "processes" sharing one file: exactly 5 get through;
+  - the raw file holds no e-mail or address;
+  - a third-party store that never deletes anything, to prove the logic doesn't depend on cleanup.
 - **Vault:** the real DPAPI on Windows and AES-GCM wherever `cryptography` is installed.
 - **CI:** Linux (Python 3.11, 3.12 and 3.13) and Windows, with the package building.
 
@@ -116,7 +159,13 @@ SHA-256 or a fully encrypted database, and why an in-house QR code (with the tra
 - DPAPI protects against another account or another computer, not against a program running as the same user.
 - Whoever holds the audit key can rebuild the chain. The protection is against tampering without it.
 - The QR code is an in-house implementation; in production, a maintained library is the default.
-- Version 0.3.1 and not on PyPI: the API may still change.
+- **Limiter:**
+  - an attacker with MANY addresses can put an account on hold (100 a day). That's the price of any per-account limit;
+    an attacker with a single address can't;
+  - behind a proxy, the app must pass the client's real address (trust `X-Forwarded-For` only from your own proxy).
+    Otherwise everyone looks like the same address;
+  - the in-memory store is for a single process; with several processes or servers, use SQLite or your own store.
+- Version 0.4.0 and not on PyPI: the API may still change.
 
 ## License
 [MIT](LICENSE). The leaked-password list (`dados/senhas_comuns.txt`) comes from SecLists, also MIT (the notice is in the

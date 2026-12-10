@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kit-seguranca"
-version = "0.3.1"
-description = "Cofre (DPAPI/AES-GCM), senhas scrypt, TOTP, auditoria encadeada por HMAC, índice cego e QR code — sem dependência obrigatória"
+version = "0.4.0"
+description = "Cofre (DPAPI/AES-GCM), senhas scrypt, TOTP, limitador de tentativas, auditoria encadeada por HMAC, índice cego e QR code — sem dependência obrigatória"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
-keywords = ["seguranca", "lgpd", "totp", "2fa", "scrypt", "hmac", "auditoria", "aes-gcm", "dpapi", "qrcode", "indice-cego"]
+keywords = ["seguranca", "lgpd", "totp", "2fa", "scrypt", "hmac", "auditoria", "aes-gcm", "dpapi", "qrcode", "indice-cego", "forca-bruta", "rate-limit"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",

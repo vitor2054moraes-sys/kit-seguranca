@@ -67,6 +67,49 @@ Cada peça tem:
 - **Sem dado pessoal:** CPF, CNPJ e e-mail são recusados no detalhe (LGPD, defesa em profundidade).
 - **Limite:** quem tem a chave refaz tudo. A proteção é contra quem mexe no armazenamento sem ela.
 
+## Limitador: por que contar antes de conferir, e por que duas formas de contar?
+- **Contar ANTES de conferir:** a tentativa é gravada, e só depois a senha é conferida. A contagem e a gravação ficam na
+  mesma trava (no SQLite, `BEGIN IMMEDIATE`). Contando depois, 20 pedidos ao mesmo tempo passariam todos antes do
+  primeiro erro ser gravado. E quem está em espera nem roda o scrypt: o limite protege também a CPU.
+- **Recusada não conta:** se contasse, martelar durante a espera a esticaria sem fim, inclusive a de quem só errou.
+- **Espera que dobra no par conta + endereço:** 5 falhas seguidas, depois 15 min, dobrando até 24 h; o acerto zera. Um
+  endereço consegue 11 senhas no 1º dia e 1 por dia depois disso. O endereço entra na chave para a dona da conta
+  entrar de outro lugar.
+- **Janela na conta (100 por dia), e não espera que dobra:**
+  - ela pega o ataque distribuído, de muitos endereços;
+  - na primeira versão era espera que dobra a partir de 20 falhas seguidas. O exemplo de 30 dias mostrou o defeito:
+    um atacante sozinho, já preso na regra de cima, chegava às 20 falhas em duas semanas e trancava a dona;
+  - com 100 por dia, um endereço sozinho nunca chega lá. 100 é o teto de falhas seguidas do NIST SP 800-63B.
+- **Endereço e geral:** janelas simples. O acerto não as zera: acertar a PRÓPRIA conta não pode limpar o placar de
+  quem ataca.
+- **HMAC nas chaves:**
+  - sem ele, o banco de tentativas guardaria e-mails e endereços (dado pessoal, LGPD);
+  - SHA-256 puro não serve: os ~4 bilhões de endereços IPv4 se testam em minutos.
+- **`esquece`:** a espera que dobra esquece as falhas depois de 2 dias sem tentativa. Precisa ser maior que o teto (24
+  h): senão quem espera o teto ganharia a contagem zerada.
+- **A lógica não depende da faxina:** a linha vencida pode continuar no armazém, porque a lógica confere o tempo
+  sozinha. Um teste usa um armazém que nunca apaga nada.
+- **Falha fechada:** valor faltando ou nome desconhecido (`ip=` no lugar de `endereco=`) é `ValueError`, não uma regra
+  desligada em silêncio.
+- **Conferido com defeitos plantados:** sem trava, recusada contando, acerto zerando o endereço, sem normalizar
+  maiúsculas, sem HMAC, espera que não dobra, escopo fora da chave… cada um reprova algum teste. Na primeira rodada,
+  quatro passaram:
+  - um era equivalente: sem o `BEGIN IMMEDIATE`, o `DELETE` logo em seguida já trava o banco;
+  - um estava mal montado;
+  - dois mostraram testes fracos: a corrida só contava quem passou (agora confere que as outras 15 foram barradas, e
+    não que quebraram), e o `esquece` só era testado com armazéns que já apagam a linha vencida.
+  Os testes foram reforçados, e as quatro hoje reprovam.
+- **Alternativas que ficaram de fora:**
+  - *bloquear a conta até o administrador soltar:* um atacante trancaria qualquer pessoa;
+  - *CAPTCHA:* depende de tela e de serviço de terceiros; fica a cargo do app;
+  - *balde de fichas (token bucket):* equivale à janela neste uso, mas "100 em 10 min" é mais fácil de explicar e de
+    testar.
+- **Limites:**
+  - quem tem MUITOS endereços põe uma conta em espera (100 por dia); a saída é a redefinição de senha por e-mail, que
+    chama `acertou()`;
+  - atrás de um proxy, passar o endereço real é responsabilidade do app;
+  - o armazém em memória é de um processo só.
+
 ## Banco: por que índice cego, e o que fica de fora?
 - **Cada coluna, a proteção do seu uso:**
   - o que se **mostra** (nome, e-mail, CPF) vai cifrado;

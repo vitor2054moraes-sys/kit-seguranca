@@ -27,6 +27,7 @@ without plaintext, and a QR code generator. No required dependencies.**
 | `cofre` (vault) | Encrypts secrets with **DPAPI** (Windows) or **AES-256-GCM** (Linux/cloud) | Each value says who encrypted it, so switching vaults never strands old data. **Per-value context** (`clientes/<id>/nome`): copied to another row, it won't decrypt. The master key comes from a secrets manager. Fails closed: no vault, no write. |
 | `senhas` (passwords) | **scrypt** hashing (OWASP parameters) and a NIST SP 800-63B password policy | Parameters live inside the hash, so it can be hardened later. `hash_falso` keeps logins from revealing which accounts exist. Rejects the 5,000 most leaked passwords. |
 | `totp` | Two-factor codes (RFC 6238), compatible with authenticator apps | **Single use** (the same code never works twice); ASCII digits only; 120-bit recovery codes stored as HMACs. |
+| `segundo_fator` (second factor) | The whole **second-factor** flow: enrollment, login with the app code or a **recovery code**, replacing the codes, reset | Only active once confirmed; single use under one lock (no race); 10 consecutive errors lock the TOTP and only recovery gets in; seed encrypted and bound to the account; only HMACs in storage. |
 | `limitador` (limiter) | Attempt limiting against **brute force**, for login and the second factor | Counts **before** checking (no race; a waiting attacker never even reaches scrypt). Doubling waits on the account + address pair, so the owner still gets in from elsewhere. Windows per account, per address and global. Only HMACs in storage. |
 | `auditoria` (audit log) | Append-only log, **chained with HMAC** | An **anchor** outside the database catches even deletion of the chain's tail. Numbering happens inside the lock (no race). Rejects anything that looks like a CPF, CNPJ or e-mail. |
 | `indice` (index) | **Blind index**: find a record by e-mail or CPF without storing it in plaintext | Keyed HMAC (a plain SHA-256 of a CPF is reversed in seconds); normalization (`529.982.247-25` = `52998224725`); one context per field; `•••.•••.•••-25` masking. |
@@ -134,6 +135,33 @@ def log_in(email, password, address):
 
 The complete, runnable example: [exemplos/forca_bruta.py](exemplos/forca_bruta.py).
 
+## Second factor and recovery codes
+`segundo_fator` puts the `totp` pieces into the whole flow: enrollment, login with the app code **or** a recovery
+code, replacing the codes, and "I lost my phone". It uses the same storage as the `limitador` (memory or SQLite) and the
+`cofre` for the seed.
+
+```python
+from kit_seguranca import cofre, limitador, segundo_fator, totp
+fator = segundo_fator.SegundoFator(key, limitador.ArmazemSqlite("factors.db", "fatores"), my_vault,
+                                   totp.Totp("My App"))       # my_vault: a cofre.Roteador
+
+enrollment = fator.iniciar(account_id)              # enrollment.uri becomes the QR (qrcode.svg_data_uri)
+codes = fator.confirmar(account_id, "123456")       # only active after a correct code; the 10 codes show ONCE
+...
+fator.conferir(account_id, code)                    # after the password: "totp", "recuperacao" or None
+fator.restantes(account_id)                         # warn when few are left
+fator.novos_codigos(account_id)                     # the old ones stop working
+fator.zerar(account_id)                             # lost everything: only after checking identity outside the app
+```
+
+- **Only active once confirmed:** someone who scanned the QR wrong is not locked out.
+- **Single use, under one lock:** the accepted TOTP step and the used recovery code are stored. Twenty requests at the
+  same time with the same code: only one gets through (tested in memory and in SQLite).
+- **Slow guessing doesn't work:** after 10 **consecutive** errors the app code stops working and only a recovery code
+  gets in. In front of it, the `limitador` with `PADRAO_SEGUNDO_FATOR` makes the attacker wait.
+- **Nothing in clear in storage:** the account becomes an HMAC, the seed is encrypted and bound to the account (copied to
+  another row, it won't open), and the recovery codes are keyed HMACs. The test reads the raw file.
+
 ## Design decisions
 [docs/decisoes.md](docs/decisoes.md) (Portuguese) explains each choice, the alternative left out and the honest limit.
 Among them: why scrypt and not SHA-256, why an HMAC chain and not a plain log, what the anchor solves, why a blind index and not
@@ -165,7 +193,7 @@ acknowledged).
   - behind a proxy, the app must pass the client's real address (trust `X-Forwarded-For` only from your own proxy).
     Otherwise everyone looks like the same address;
   - the in-memory store is for a single process; with several processes or servers, use SQLite or your own store.
-- Version 0.4.0 and not on PyPI: the API may still change.
+- Version 0.5.0 and not on PyPI: the API may still change.
 
 ## License
 [MIT](LICENSE). The leaked-password list (`dados/senhas_comuns.txt`) comes from SecLists, also MIT (the notice is in the

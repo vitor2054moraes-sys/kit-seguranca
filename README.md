@@ -1,7 +1,7 @@
 # kit-seguranca
 
 **Peças de segurança para apps Python que guardam dados pessoais: cofre (DPAPI ou AES-256-GCM), senhas com scrypt,
-segundo fator TOTP, limitador de tentativas contra força bruta, auditoria encadeada por HMAC, índice cego para buscar
+segundo fator TOTP com códigos de recuperação, limitador de tentativas contra força bruta, auditoria encadeada por HMAC, índice cego para buscar
 sem guardar em claro e QR code. Sem dependência obrigatória.**
 
 [![CI](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor2054moraes-sys/kit-seguranca/actions/workflows/ci.yml)
@@ -26,6 +26,7 @@ sem guardar em claro e QR code. Sem dependência obrigatória.**
 | `cofre` | Cifra segredos com o **DPAPI** (Windows) ou **AES-256-GCM** (Linux/nuvem) | Cada valor diz quem o cifrou: trocar o cofre não impede abrir o antigo. **Contexto por valor** (`clientes/<id>/nome`): copiado para outra linha, não abre. Chave mestra do gerenciador de segredos. Falha fechada: sem cofre, recusa. |
 | `senhas` | Hash **scrypt** (parâmetros da OWASP) e política de senha (NIST SP 800-63B) | Parâmetros no próprio hash (endurece depois); `hash_falso` para o login não revelar quem tem conta; recusa as 5000 mais vazadas. |
 | `totp` | Segundo fator (RFC 6238), compatível com os aplicativos autenticadores | De **uso único** (o mesmo código não vale duas vezes); só dígitos ASCII; códigos de recuperação de 120 bits guardados como HMAC. |
+| `segundo_fator` | O fluxo inteiro do **segundo fator**: cadastro, login com o código ou um **código de recuperação**, troca dos códigos, zerar | Só vale depois de confirmado; uso único sob uma trava (sem corrida); 10 erros seguidos travam o TOTP e só a recuperação entra; semente cifrada e amarrada à conta; no armazém, só HMAC. |
 | `limitador` | Limite de tentativas contra **força bruta**, no login e no 2º fator | Conta **antes** de conferir (sem corrida; quem está em espera nem roda o scrypt). Espera que dobra no par conta + endereço: a dona entra de outro lugar. Janelas por conta, endereço e geral. No armazém, só HMAC. |
 | `auditoria` | Registro só de acréscimo, **encadeado por HMAC** | **Âncora** fora do banco que pega até o apagamento do fim; numeração dentro da trava (sem corrida); recusa CPF, CNPJ e e-mail no detalhe. |
 | `indice` | **Índice cego**: busca por e-mail ou CPF sem o valor em claro no banco | HMAC com chave (o SHA-256 puro de um CPF se desfaz em segundos); normalização (`529.982.247-25` = `52998224725`); um contexto por campo; máscara `•••.•••.•••-25`. |
@@ -137,6 +138,33 @@ def entrar(email, senha, endereco):
 
 O exemplo completo, que roda: [exemplos/forca_bruta.py](exemplos/forca_bruta.py).
 
+## Segundo fator e códigos de recuperação
+O `segundo_fator` junta as peças do `totp` no fluxo inteiro: cadastro, login com o código do aplicativo **ou** um
+código de recuperação, troca dos códigos e "perdi o celular". Usa o mesmo armazém do `limitador` (memória ou SQLite) e
+o `cofre` para a semente.
+
+```python
+from kit_seguranca import cofre, limitador, segundo_fator, totp
+fator = segundo_fator.SegundoFator(chave, limitador.ArmazemSqlite("fatores.db", "fatores"), meu_cofre,
+                                   totp.Totp("Meu App"))      # meu_cofre: um cofre.Roteador
+
+cadastro = fator.iniciar(conta_id)                  # cadastro.uri vira o QR (qrcode.svg_data_uri)
+codigos = fator.confirmar(conta_id, "123456")       # só vale com um código certo; os 10 códigos saem UMA vez
+...
+fator.conferir(conta_id, codigo)                    # depois da senha: "totp", "recuperacao" ou None
+fator.restantes(conta_id)                           # avise quando ficarem poucos
+fator.novos_codigos(conta_id)                       # os antigos deixam de valer
+fator.zerar(conta_id)                               # perdeu tudo: só depois de conferir a identidade fora do app
+```
+
+- **Só vale confirmado:** quem escaneou o QR errado não fica trancado do lado de fora.
+- **Uso único, sob uma trava:** o passo do TOTP aceito e o código de recuperação usado ficam gravados. Vinte pedidos ao
+  mesmo tempo com o mesmo código: só um passa (o teste confere em memória e no SQLite).
+- **Chute aos poucos não funciona:** com 10 erros **seguidos**, o código do aplicativo para de valer e só o de
+  recuperação entra. Na frente, o `limitador` com `PADRAO_SEGUNDO_FATOR` faz esperar.
+- **Nada em claro no armazém:** a conta vira HMAC, a semente vai cifrada e amarrada à conta (copiada para outra linha,
+  não abre), e os códigos de recuperação são HMAC com chave. O teste lê o arquivo cru.
+
 ## Decisões
 O porquê de cada escolha, a alternativa que ficou de fora e o limite honesto estão em
 [docs/decisoes.md](docs/decisoes.md). Entre elas: por que scrypt e não SHA-256; por que HMAC encadeado e não um log
@@ -178,7 +206,7 @@ python -m pip install "kit-seguranca[aesgcm] @ git+https://github.com/vitor2054m
   - atrás de um proxy, o app precisa passar o endereço real do cliente (o `X-Forwarded-For` só do proxy em que confia).
     Senão, todos parecem o mesmo endereço;
   - o armazém em memória é de um processo só; com vários processos ou servidores, o SQLite ou um armazém próprio.
-- Versão 0.4.0, fora do PyPI: a API ainda pode mudar.
+- Versão 0.5.0, fora do PyPI: a API ainda pode mudar.
 
 ## Licença
 [MIT](LICENSE). A lista das senhas mais vazadas (`dados/senhas_comuns.txt`) vem do SecLists, também MIT (o aviso está no

@@ -56,6 +56,20 @@ Cada peça tem:
 - **Vetores:** os oficiais da RFC 6238 nos testes (SHA-1, SHA-256, SHA-512).
 - **Códigos de recuperação:** 120 bits; guardados como HMAC, porque com essa entropia o scrypt é desnecessário.
 
+## Segundo fator: por que um fluxo pronto, e por que travar o TOTP?
+- **Por que o fluxo:** as peças do `totp` sozinhas deixam para cada app as partes onde se erra: ativar sem confirmar
+  (quem escaneou errado fica trancado), conferir e gravar o uso em dois passos (dois pedidos com o mesmo código
+  passam), esquecer de marcar o código de recuperação como usado. O `segundo_fator` faz tudo sob a trava do armazém.
+- **Por que travar o TOTP com 10 erros seguidos, e não a conta:** o `limitador` já faz esperar; isto é a segunda linha.
+  Quem chuta aos poucos, respeitando a espera, para no 10º erro, e a dona ainda entra com um código de recuperação.
+  Trancar a conta inteira daria ao atacante o poder de tirar a dona do app.
+- **Por que HMAC na conta e na recuperação:** 120 bits de entropia dispensam o scrypt; a chave impede conferir um
+  código pelo banco roubado. A conta como HMAC segue o `limitador` (LGPD: o armazém não diz de quem é a linha).
+- **Por que a semente vai cifrada com contexto:** quem escreve no banco não consegue copiar a semente de uma conta
+  para outra (o cofre confere o contexto, como em `cofre`).
+- **Limite honesto:** zerar o fator é o caminho de quem perdeu o celular e os códigos; a biblioteca não confere
+  identidade (isso é do app, de preferência fora dele, como o ASVS 6.4.4 pede).
+
 ## Auditoria: por que HMAC encadeado, e o que a âncora resolve?
 - **Cadeia:** cada registro carrega o HMAC do anterior. Mudar um exige refazer todos os seguintes, e isso exige a chave.
 - **Por que HMAC:** com SHA-256 puro, quem mexe no banco recalcula a cadeia.
